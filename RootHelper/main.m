@@ -941,11 +941,24 @@ int MAIN_NAME(int argc, char *argv[], char *envp[])
 			NSString *watchDir = @"/private/var/tmp/ipa";
 			[fm createDirectoryAtPath:watchDir withIntermediateDirectories:YES attributes:nil error:nil];
 			chmod(watchDir.fileSystemRepresentation, 01777);
+			// The directory is read when an entry came or went, and while an IPA waits in it
+			// (one still being copied fails to install and is tried again).
+			struct timespec seen = { 0, 0 };
+			BOOL waiting = NO;
 			for (;;) {
+				struct stat now;
+				if (stat(watchDir.fileSystemRepresentation, &now) != 0 || (!waiting &&
+				    now.st_mtimespec.tv_sec == seen.tv_sec && now.st_mtimespec.tv_nsec == seen.tv_nsec)) {
+					sleep(2);
+					continue;
+				}
+				seen = now.st_mtimespec;
+				waiting = NO;
 				@autoreleasepool {
 					for (NSString *item in [fm contentsOfDirectoryAtPath:watchDir error:nil]) {
 						if (![item.pathExtension.lowercaseString isEqualToString:@"ipa"]) continue;
 						if ([item hasPrefix:@"."]) continue;
+						waiting = YES;
 						NSString *path = [watchDir stringByAppendingPathComponent:item];
 						int r = installIpa(path, YES, NO, NO);
 						if (r == 0 || r == 182 || r == 184) {
