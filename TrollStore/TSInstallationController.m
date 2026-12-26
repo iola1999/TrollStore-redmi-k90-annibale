@@ -3,6 +3,7 @@
 #import "TSApplicationsManager.h"
 #import "TSAppInfo.h"
 #import "TSIPAOpenTiming.h"
+#import "TSIPAFile.h"
 #import <TSUtil.h>
 #import <TSPresentationDelegate.h>
 
@@ -10,22 +11,19 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 
 @implementation TSInstallationController
 
-+ (void)handleAppInstallFromFile:(NSString*)pathToIPA forceInstall:(BOOL)force completion:(void (^)(BOOL, NSError*))completionBlock
++ (void)installFile:(TSIPAFile *)file forceInstall:(BOOL)force completion:(void (^)(BOOL, NSError*))completionBlock
 {
 	dispatch_async(dispatch_get_main_queue(), ^
 	{
 		[TSPresentationDelegate startActivity:@"Installing"];
 		dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^
 		{
-			// Install IPA
-			NSString* log;
-			int ret = [[TSApplicationsManager sharedInstance] installIpa:pathToIPA force:force log:&log];
-
-			NSError* error;
-			if(ret != 0)
-			{
-				error = [[TSApplicationsManager sharedInstance] errorForCode:ret];
-			}
+			__block NSString *log = nil;
+			__block int ret = -1;
+			NSError *error = [file readWithAccessor:^NSError *(NSString *path) {
+				ret = [[TSApplicationsManager sharedInstance] installIpa:path force:force log:&log];
+				return ret == 0 ? nil : [[TSApplicationsManager sharedInstance] errorForCode:ret];
+			}];
 
 			NSLog(@"installed app! ret:%d, error: %@", ret, error);
 
@@ -47,7 +45,7 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 
 						UIAlertAction* forceInstallAction = [UIAlertAction actionWithTitle:@"Force Installation" style:UIAlertActionStyleDefault handler:^(UIAlertAction* action)
 						{
-							[self handleAppInstallFromFile:pathToIPA forceInstall:YES completion:completionBlock];
+							[self installFile:file forceInstall:YES completion:completionBlock];
 						}];
 						[errorAlert addAction:forceInstallAction];
 
@@ -80,8 +78,8 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 
 						[TSPresentationDelegate presentViewController:warningAlert animated:YES completion:nil];
 					} else {
-						// unrecoverable error
-						UIAlertController* errorAlert = [UIAlertController alertControllerWithTitle:[NSString stringWithFormat:@"Install Error %d", ret] message:[error localizedDescription] preferredStyle:UIAlertControllerStyleAlert];
+						NSString *title = ret == -1 ? @"Install Error" : [NSString stringWithFormat:@"Install Error %d", ret];
+						UIAlertController* errorAlert = [UIAlertController alertControllerWithTitle:title message:error.localizedDescription preferredStyle:UIAlertControllerStyleAlert];
 						UIAlertAction* closeAction = [UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleDefault handler:nil];
 						[errorAlert addAction:closeAction];
 
@@ -90,7 +88,7 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 							UIPasteboard* pasteboard = [UIPasteboard generalPasteboard];
 							pasteboard.string = log;
 						}];
-						[errorAlert addAction:copyLogAction];
+						if (log.length) [errorAlert addAction:copyLogAction];
 
 						[TSPresentationDelegate presentViewController:errorAlert animated:YES completion:nil];
 
@@ -102,14 +100,20 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 	});
 }
 
-+ (void)presentInstallationAlertIfEnabledForFile:(NSString*)pathToIPA isRemoteInstall:(BOOL)remoteInstall completion:(void (^)(BOOL, NSError*))completionBlock
-#if HACKIOS_IPA_OPEN_TIMING
++ (void)openIPAAtURL:(NSURL *)url openInPlace:(BOOL)openInPlace
 {
-	[self presentInstallationAlertIfEnabledForFile:pathToIPA isRemoteInstall:remoteInstall timingID:0 completion:completionBlock];
+	unsigned int timingID = 0;
+#if HACKIOS_IPA_OPEN_TIMING
+	timingID = TSNextIPAOpenTimingID();
+	TSLogIPAOpenTiming(timingID, "file-url-received");
+	TSLogIPAOpenTiming(timingID, openInPlace ? "open-in-place" : "imported");
+#endif
+	TSIPAFile *file = [[TSIPAFile alloc] initWithURL:url openInPlace:openInPlace];
+	TSLogIPAOpenTiming(timingID, "security-scope-returned");
+	[self presentFile:file remote:NO timingID:timingID completion:nil];
 }
 
-+ (void)presentInstallationAlertIfEnabledForFile:(NSString*)pathToIPA isRemoteInstall:(BOOL)remoteInstall timingID:(unsigned int)timingID completion:(void (^)(BOOL, NSError*))completionBlock
-#endif
++ (void)presentFile:(TSIPAFile *)file remote:(BOOL)remoteInstall timingID:(unsigned int)timingID completion:(void (^)(BOOL, NSError*))completionBlock
 {
 	NSNumber* installAlertConfigurationNum = [trollStoreUserDefaults() objectForKey:@"installAlertConfiguration"];
 	NSUInteger installAlertConfiguration = 0;
@@ -128,18 +132,22 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 	{
 		if(installAlertConfiguration == 2 || (installAlertConfiguration == 1 && !remoteInstall))
 		{
-			[self handleAppInstallFromFile:pathToIPA completion:completionBlock];
+			[self installFile:file forceInstall:NO completion:completionBlock];
 			return;
 		}
 	}
 
-	TSAppInfo* appInfo = [[TSAppInfo alloc] initWithIPAPath:pathToIPA];
-#if HACKIOS_IPA_OPEN_TIMING
-	appInfo.ipaOpenTimingID = timingID;
-#endif
 	TSLogIPAOpenTiming(timingID, "preview-enqueued");
-	[appInfo loadInfoWithCompletion:^(NSError* error)
-	{
+	dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+		__block TSAppInfo *appInfo = nil;
+		NSError *error = [file readWithAccessor:^NSError *(NSString *path) {
+			appInfo = [[TSAppInfo alloc] initWithIPAPath:path];
+#if HACKIOS_IPA_OPEN_TIMING
+			appInfo.ipaOpenTimingID = timingID;
+#endif
+			TSLogIPAOpenTiming(timingID, "preview-started");
+			return [appInfo sync_loadInfo];
+		}];
 		TSLogIPAOpenTiming(timingID, error ? "preview-failed" : "preview-ready");
 		dispatch_async(dispatch_get_main_queue(), ^
 		{
@@ -151,7 +159,7 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 				installAlert.attributedMessage = [appInfo detailedInfoDescription];
 				UIAlertAction* installAction = [UIAlertAction actionWithTitle:@"Install" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action)
 				{
-					[self handleAppInstallFromFile:pathToIPA completion:completionBlock];
+					[self installFile:file forceInstall:NO completion:completionBlock];
 				}];
 				[installAlert addAction:installAction];
 
@@ -177,14 +185,10 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 				[errorAlert addAction:closeAction];
 
 				[TSPresentationDelegate presentViewController:errorAlert animated:YES completion:nil];
+				if (completionBlock) completionBlock(NO, error);
 			}
 		});
-	}];
-}
-
-+ (void)handleAppInstallFromFile:(NSString*)pathToIPA completion:(void (^)(BOOL, NSError*))completionBlock
-{
-	[self handleAppInstallFromFile:pathToIPA forceInstall:NO completion:completionBlock];
+	});
 }
 
 + (void)handleAppInstallFromRemoteURL:(NSURL*)remoteURL completion:(void (^)(BOOL, NSError*))completionBlock
@@ -215,7 +219,8 @@ extern NSUserDefaults* trollStoreUserDefaults(void);
 						NSString* tmpIpaPath = [NSTemporaryDirectory() stringByAppendingPathComponent:@"tmp.ipa"];
 						[[NSFileManager defaultManager] removeItemAtPath:tmpIpaPath error:nil];
 						[[NSFileManager defaultManager] moveItemAtPath:location.path toPath:tmpIpaPath error:nil];
-						[self presentInstallationAlertIfEnabledForFile:tmpIpaPath isRemoteInstall:YES completion:^(BOOL success, NSError* error)
+						TSIPAFile *file = [[TSIPAFile alloc] initWithURL:[NSURL fileURLWithPath:tmpIpaPath] openInPlace:YES];
+						[self presentFile:file remote:YES timingID:0 completion:^(BOOL success, NSError* error)
 						{
 							[[NSFileManager defaultManager] removeItemAtPath:tmpIpaPath error:nil];
 							if(completionBlock) completionBlock(success, error);

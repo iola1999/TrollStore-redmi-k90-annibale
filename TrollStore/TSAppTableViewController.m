@@ -124,7 +124,7 @@ UIImage* imageWithSize(UIImage* image, CGSize size)
 			UTType* ipaType = [UTType typeWithFilenameExtension:@"ipa" conformingToType:UTTypeData];
 			UTType* tipaType = [UTType typeWithFilenameExtension:@"tipa" conformingToType:UTTypeData];
 
-			UIDocumentPickerViewController* documentPickerVC = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ipaType, tipaType]];
+			UIDocumentPickerViewController* documentPickerVC = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[ipaType, tipaType] asCopy:NO];
 			documentPickerVC.allowsMultipleSelection = NO;
 			documentPickerVC.delegate = self;
 
@@ -184,8 +184,9 @@ UIImage* imageWithSize(UIImage* image, CGSize size)
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls
 {
-	NSString* pathToIPA = urls.firstObject.path;
-	[TSInstallationController presentInstallationAlertIfEnabledForFile:pathToIPA isRemoteInstall:NO completion:nil];
+	if (urls.firstObject) {
+		[TSInstallationController openIPAAtURL:urls.firstObject openInPlace:YES];
+	}
 }
 
 - (void)openAppPressedForRowAtIndexPath:(NSIndexPath*)indexPath enableJIT:(BOOL)enableJIT

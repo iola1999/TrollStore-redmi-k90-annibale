@@ -3,7 +3,6 @@
 #import "TSUtil.h"
 #import "TSApplicationsManager.h"
 #import "TSInstallationController.h"
-#import "TSIPAOpenTiming.h"
 #import <TSPresentationDelegate.h>
 
 @implementation TSSceneDelegate
@@ -18,44 +17,17 @@
 		{
 			if([url isFileURL])
 			{
-#if HACKIOS_IPA_OPEN_TIMING
-				unsigned int timingID = TSNextIPAOpenTimingID();
-				TSLogIPAOpenTiming(timingID, "file-url-received");
-#endif
-				[url startAccessingSecurityScopedResource];
-				TSLogIPAOpenTiming(timingID, "security-scope-returned");
-				void (^doneBlock)(BOOL) = ^(BOOL shouldExit)
-				{
-					[url stopAccessingSecurityScopedResource];
-					if ([url.path containsString:@"/Inbox/"] || [url.path hasPrefix:NSTemporaryDirectory()]) {
-						[[NSFileManager defaultManager] removeItemAtURL:url error:nil];
-					}
-
-					if(shouldExit)
-					{
-						NSLog(@"Respring + Exit");
+				NSString *extension = url.pathExtension.lowercaseString;
+				if ([extension isEqualToString:@"ipa"] || [extension isEqualToString:@"tipa"]) {
+					[TSInstallationController openIPAAtURL:url openInPlace:context.options.openInPlace];
+				} else if ([extension isEqualToString:@"tar"]) {
+					BOOL scoped = [url startAccessingSecurityScopedResource];
+					int ret = spawnRoot(rootHelperPath(), @[@"install-trollstore", url.path], nil, nil);
+					if (scoped) [url stopAccessingSecurityScopedResource];
+					if (ret == 0) {
 						respring();
 						exit(0);
 					}
-				};
-				
-				if ([url.pathExtension.lowercaseString isEqualToString:@"ipa"] || [url.pathExtension.lowercaseString isEqualToString:@"tipa"])
-				{
-					[TSInstallationController presentInstallationAlertIfEnabledForFile:url.path isRemoteInstall:NO
-#if HACKIOS_IPA_OPEN_TIMING
-						timingID:timingID
-#endif
-						completion:^(BOOL success, NSError* error){
-						doneBlock(NO);
-					}];
-				}
-				else if([url.pathExtension.lowercaseString isEqualToString:@"tar"])
-				{
-					// Update TrollStore itself
-					NSLog(@"Updating TrollStore...");
-					int ret = spawnRoot(rootHelperPath(), @[@"install-trollstore", url.path], nil, nil);
-					doneBlock(ret == 0);
-					NSLog(@"Updated TrollStore!");
 				}
 			}
 			else if([url.scheme isEqualToString:@"apple-magnifier"])

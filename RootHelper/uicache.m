@@ -352,7 +352,7 @@ int ensureTrollStoreInstalled(void)
 	if (![fm fileExistsAtPath:srcHelper]) {
 		srcHelper = @"/annibale/bin/trollstorehelper";
 	}
-	NSString *wantDigest = sha256HexOfFiles(@[srcBin, srcHelper]);
+	NSString *wantDigest = sha256HexOfFiles(@[srcBin, srcHelper, [srcApp stringByAppendingPathComponent:@"Info.plist"]]);
 
 	MCMAppContainer *container = [MCMAppContainer containerWithIdentifier:APP_ID createIfNecessary:NO existed:nil error:nil];
 	if (container.url.path.length > 0) {

@@ -193,7 +193,7 @@
 		</dict>
 	</array>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
-	<false/>
+	<true/>
 	<key>TSRootBinaries</key>
 	<array>
 		<string>trollstorehelper</string>

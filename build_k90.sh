@@ -100,6 +100,7 @@ APP_SRCS=(
     "$TS_DIR/TrollStore/TSAppTableViewController.m"
     "$TS_DIR/TrollStore/TSAppInfo.m"
     "$TS_DIR/TrollStore/TSApplicationsManager.m"
+    "$TS_DIR/TrollStore/TSIPAFile.m"
     "$TS_DIR/TrollStore/TSInstallationController.m"
     "$TS_DIR/TrollStore/TSSettingsListController.m"
     "$TS_DIR/TrollStore/TSSettingsAdvancedListController.m"
