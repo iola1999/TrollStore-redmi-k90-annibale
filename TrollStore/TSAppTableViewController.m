@@ -21,15 +21,22 @@ NSInteger iconFormatToUse(void)
 	}
 }
 
+UIImage* imageWithSizeAndScale(UIImage* image, CGSize size, CGFloat scale)
+{
+	if(!image || CGSizeEqualToSize(image.size, size)) return image;
+	UIGraphicsImageRendererFormat* format = [UIGraphicsImageRendererFormat preferredFormat];
+	format.opaque = NO;
+	if(scale > 0.0) format.scale = scale;
+	UIGraphicsImageRenderer* renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size format:format];
+	return [renderer imageWithActions:^(UIGraphicsImageRendererContext* ctx) {
+		(void)ctx;
+		[image drawInRect:CGRectMake(0.0, 0.0, size.width, size.height)];
+	}];
+}
+
 UIImage* imageWithSize(UIImage* image, CGSize size)
 {
-	if(CGSizeEqualToSize(image.size, size)) return image;
-	UIGraphicsBeginImageContextWithOptions(size, NO, UIScreen.mainScreen.scale);
-	CGRect imageRect = CGRectMake(0.0, 0.0, size.width, size.height);
-	[image drawInRect:imageRect];
-	UIImage* outImage = UIGraphicsGetImageFromCurrentImageContext();
-	UIGraphicsEndImageContext();
-	return outImage;
+	return imageWithSizeAndScale(image, size, image ? image.scale : 0.0);
 }
 
 @interface UIImage ()
@@ -364,7 +371,7 @@ UIImage* imageWithSize(UIImage* image, CGSize size)
 		cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"ApplicationCell"];
 	}
 
-	if(!indexPath || indexPath.row > (_cachedAppInfos.count - 1)) return cell;
+	if(!indexPath || indexPath.row < 0 || (NSUInteger)indexPath.row >= _cachedAppInfos.count) return cell;
 
 	TSAppInfo* appInfo = _cachedAppInfos[indexPath.row];
 	NSString* appId = [appInfo bundleIdentifier];
@@ -389,14 +396,23 @@ UIImage* imageWithSize(UIImage* image, CGSize size)
 		else
 		{
 			cell.imageView.image = _placeholderIcon;
+			CGFloat scale = self.traitCollection.displayScale;
+			if(scale <= 0.0) scale = 3.0;
+			CGSize targetSize = _placeholderIcon.size;
+			int fmt = iconFormatToUse();
 			dispatch_async(dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^
 			{
-				UIImage* iconImage = imageWithSize([UIImage _applicationIconImageForBundleIdentifier:appId format:iconFormatToUse() scale:[UIScreen mainScreen].scale], _placeholderIcon.size);
-				_cachedIcons[appId] = iconImage;
+				UIImage* rawIcon = [UIImage _applicationIconImageForBundleIdentifier:appId format:fmt scale:scale];
+				UIImage* iconImage = rawIcon ? imageWithSizeAndScale(rawIcon, targetSize, scale) : nil;
 				dispatch_async(dispatch_get_main_queue(), ^{
-					NSIndexPath *curIndexPath = [NSIndexPath indexPathForRow:[_cachedAppInfos indexOfObject:appInfo] inSection:0];
+					if(iconImage) {
+						_cachedIcons[appId] = iconImage;
+					}
+					NSUInteger row = [_cachedAppInfos indexOfObject:appInfo];
+					if(row == NSNotFound) return;
+					NSIndexPath *curIndexPath = [NSIndexPath indexPathForRow:row inSection:0];
 					UITableViewCell *curCell = [tableView cellForRowAtIndexPath:curIndexPath];
-					if(curCell)
+					if(curCell && iconImage)
 					{
 						curCell.imageView.image = iconImage;
 						[curCell setNeedsLayout];

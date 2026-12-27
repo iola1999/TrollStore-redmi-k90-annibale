@@ -7,7 +7,9 @@
 #import <version.h>
 #import "sign.h"
 #include <CommonCrypto/CommonDigest.h>
+#include <fcntl.h>
 #include <notify.h>
+#include <sys/file.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -113,6 +115,10 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
 
 		MCMContainer *appDataContainer = [NSClassFromString(@"MCMAppDataContainer") containerWithIdentifier:appDataContainerID createIfNecessary:YES existed:nil error:nil];
 		NSString *containerPath = [appDataContainer url].path;
+		if (appContainerized && containerPath.length == 0) {
+			NSLog(@"Error: Unable to resolve data container for containerized app %@ (%@)", appBundleID, appDataContainerID);
+			return false;
+		}
 
 		BOOL isRemovableSystemApp = [[NSFileManager defaultManager] fileExistsAtPath:[@"/System/Library/AppSignatures" stringByAppendingPathComponent:appBundleID]];
 		BOOL registerAsUser = [path hasPrefix:@"/var/containers"] && !isRemovableSystemApp && !forceSystem;
@@ -271,26 +277,22 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
 
 void fixPermissionsOfAppBundle(NSString *appBundlePath)
 {
-	NSURL *fileURL;
-	NSDirectoryEnumerator *enumerator = [[NSFileManager defaultManager] enumeratorAtURL:[NSURL fileURLWithPath:appBundlePath] includingPropertiesForKeys:nil options:0 errorHandler:nil];
-	while ((fileURL = [enumerator nextObject])) {
-		NSString *filePath = fileURL.path;
-		chown(filePath.fileSystemRepresentation, 33, 33);
-		chmod(filePath.fileSystemRepresentation, 0644);
-	}
+	NSFileManager *fm = [NSFileManager defaultManager];
+	chown(appBundlePath.fileSystemRepresentation, 33, 33);
+	chmod(appBundlePath.fileSystemRepresentation, 0755);
 
-	enumerator = [[NSFileManager defaultManager] enumeratorAtURL:[NSURL fileURLWithPath:appBundlePath] includingPropertiesForKeys:nil options:0 errorHandler:nil];
+	NSURL *fileURL;
+	NSDirectoryEnumerator *enumerator = [fm enumeratorAtURL:[NSURL fileURLWithPath:appBundlePath] includingPropertiesForKeys:nil options:0 errorHandler:nil];
 	while ((fileURL = [enumerator nextObject])) {
 		NSString *filePath = fileURL.path;
 		BOOL isDir = NO;
-		[[NSFileManager defaultManager] fileExistsAtPath:filePath isDirectory:&isDir];
-		if (isDir || isMachoFile(filePath)) {
-			chmod(filePath.fileSystemRepresentation, 0755);
-		}
+		[fm fileExistsAtPath:filePath isDirectory:&isDir];
+		chown(filePath.fileSystemRepresentation, 33, 33);
+		chmod(filePath.fileSystemRepresentation, (isDir || isMachoFile(filePath)) ? 0755 : 0644);
 	}
 
 	NSString *helperPath = [appBundlePath stringByAppendingPathComponent:@"trollstorehelper"];
-	if ([[NSFileManager defaultManager] fileExistsAtPath:helperPath]) {
+	if ([fm fileExistsAtPath:helperPath]) {
 		chown(helperPath.fileSystemRepresentation, 0, 0);
 		chmod(helperPath.fileSystemRepresentation, 0755);
 	}
@@ -315,6 +317,154 @@ static NSString *sha256HexOfFiles(NSArray<NSString *> *paths)
 	return hex;
 }
 
+#ifndef TS_INSTALL_LOCK_PATH
+#define TS_INSTALL_LOCK_PATH "/private/var/tmp/.annibale-trollstore-install.lock"
+#endif
+#ifndef TS_INSTALL_BUNDLE_ROOT
+#define TS_INSTALL_BUNDLE_ROOT @"/private/var/containers/Bundle/Application"
+#endif
+#ifndef TS_INSTALL_SRC_APP
+#define TS_INSTALL_SRC_APP @"/annibale/Applications/TrollStore.app"
+#endif
+#ifndef TS_INSTALL_FALLBACK_HELPER
+#define TS_INSTALL_FALLBACK_HELPER @"/annibale/bin/trollstorehelper"
+#endif
+#ifndef TS_INSTALL_MAX_RETRIES
+#define TS_INSTALL_MAX_RETRIES 15
+#endif
+#ifndef TS_INSTALL_RETRY_US
+#define TS_INSTALL_RETRY_US 500000
+#endif
+
+static int tsAcquireInstallLock(void)
+{
+	int fd = open(TS_INSTALL_LOCK_PATH, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+	if (fd < 0) {
+		return -1;
+	}
+	while (flock(fd, LOCK_EX) != 0) {
+		if (errno != EINTR) {
+			close(fd);
+			return -1;
+		}
+	}
+	return fd;
+}
+
+static void tsReleaseInstallLock(int fd)
+{
+	if (fd >= 0) {
+		(void)flock(fd, LOCK_UN);
+		close(fd);
+	}
+}
+
+static BOOL tsAppBundleExecutableHealthy(NSFileManager *fm, NSString *appPath)
+{
+	NSString *binPath = [appPath stringByAppendingPathComponent:@"TrollStore"];
+	NSString *infoPath = [appPath stringByAppendingPathComponent:@"Info.plist"];
+	NSString *helperPath = [appPath stringByAppendingPathComponent:@"trollstorehelper"];
+	if (![fm fileExistsAtPath:binPath] || ![fm fileExistsAtPath:infoPath] || ![fm fileExistsAtPath:helperPath]) {
+		return NO;
+	}
+	if (access(binPath.fileSystemRepresentation, X_OK) != 0 ||
+	    access(helperPath.fileSystemRepresentation, X_OK) != 0) {
+		return NO;
+	}
+	return YES;
+}
+
+static BOOL tsRegistrationMatchesPath(NSString *appID, NSString *dstApp)
+{
+	LSApplicationProxy *proxy = [LSApplicationProxy applicationProxyForIdentifier:appID];
+	NSString *regPath = proxy.bundleURL.path;
+	if (regPath.length == 0) {
+		return NO;
+	}
+	NSString *normReg = regPath.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+	NSString *normDst = dstApp.stringByResolvingSymlinksInPath.stringByStandardizingPath;
+	if (![normReg isEqualToString:normDst]) {
+		return NO;
+	}
+	if (proxy.dataContainerURL.path.length == 0) {
+		return NO;
+	}
+	return YES;
+}
+
+static BOOL tsRegisterWithRetry(NSString *dstApp)
+{
+	for (int attempt = 0; attempt < TS_INSTALL_MAX_RETRIES; attempt++) {
+		if (registerPath(dstApp, NO, YES)) {
+			return YES;
+		}
+		if (attempt + 1 < TS_INSTALL_MAX_RETRIES) {
+			usleep(TS_INSTALL_RETRY_US);
+		}
+	}
+	return NO;
+}
+
+static BOOL tsAtomicStageAppBundle(NSFileManager *fm, NSString *srcApp, NSString *fallbackHelper,
+                                   NSString *containerDir, NSString *dstApp)
+{
+	for (NSString *entry in [fm contentsOfDirectoryAtPath:containerDir error:nil]) {
+		if ([entry hasPrefix:@"TrollStore.app.staging."] || [entry hasPrefix:@"TrollStore.app.old."]) {
+			[fm removeItemAtPath:[containerDir stringByAppendingPathComponent:entry] error:nil];
+		}
+	}
+
+	NSString *stagingApp = [containerDir stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"TrollStore.app.staging.%d", (int)getpid()]];
+	NSString *backupApp = [containerDir stringByAppendingPathComponent:
+		[NSString stringWithFormat:@"TrollStore.app.old.%d", (int)getpid()]];
+	[fm removeItemAtPath:stagingApp error:nil];
+	[fm removeItemAtPath:backupApp error:nil];
+
+	NSError *copyErr = nil;
+	if (![fm copyItemAtPath:srcApp toPath:stagingApp error:&copyErr]) {
+		NSLog(@"[ensureTrollStoreInstalled] failed to copy %@ -> %@: %@", srcApp, stagingApp, copyErr);
+		return NO;
+	}
+
+	NSString *stagingHelper = [stagingApp stringByAppendingPathComponent:@"trollstorehelper"];
+	if (![fm fileExistsAtPath:stagingHelper] && [fm fileExistsAtPath:fallbackHelper]) {
+		NSError *helperErr = nil;
+		if (![fm copyItemAtPath:fallbackHelper toPath:stagingHelper error:&helperErr]) {
+			NSLog(@"[ensureTrollStoreInstalled] failed to copy helper %@ -> %@: %@", fallbackHelper, stagingHelper, helperErr);
+			[fm removeItemAtPath:stagingApp error:nil];
+			return NO;
+		}
+	}
+
+	fixPermissionsOfAppBundle(stagingApp);
+	if (!tsAppBundleExecutableHealthy(fm, stagingApp)) {
+		NSLog(@"[ensureTrollStoreInstalled] staged bundle %@ failed integrity check", stagingApp);
+		[fm removeItemAtPath:stagingApp error:nil];
+		return NO;
+	}
+
+	BOOL hadExisting = [fm fileExistsAtPath:dstApp];
+	if (hadExisting && rename(dstApp.fileSystemRepresentation, backupApp.fileSystemRepresentation) != 0) {
+		NSLog(@"[ensureTrollStoreInstalled] failed to move existing %@ aside: %s", dstApp, strerror(errno));
+		[fm removeItemAtPath:stagingApp error:nil];
+		return NO;
+	}
+	if (rename(stagingApp.fileSystemRepresentation, dstApp.fileSystemRepresentation) != 0) {
+		int savedErr = errno;
+		NSLog(@"[ensureTrollStoreInstalled] failed to swap %@ -> %@: %s", stagingApp, dstApp, strerror(savedErr));
+		if (hadExisting) {
+			(void)rename(backupApp.fileSystemRepresentation, dstApp.fileSystemRepresentation);
+		}
+		[fm removeItemAtPath:stagingApp error:nil];
+		return NO;
+	}
+	if (hadExisting) {
+		[fm removeItemAtPath:backupApp error:nil];
+	}
+	return YES;
+}
+
 /*
  * Ensure /annibale/Applications/TrollStore.app is installed into its MCMAppContainer
  * and registered with LaunchServices, and mark any existing user app containers so
@@ -322,6 +472,9 @@ static NSString *sha256HexOfFiles(NSArray<NSString *> *paths)
  */
 int ensureTrollStoreInstalled(void)
 {
+	int lockFd = tsAcquireInstallLock();
+	int ret = 0;
+
 	NSFileManager *fm = [NSFileManager defaultManager];
 	for (int i = 0; i < 30; i++) {
 		if ([LSApplicationWorkspace defaultWorkspace]) break;
@@ -329,7 +482,7 @@ int ensureTrollStoreInstalled(void)
 	}
 
 	/* Mark any existing third-party app container in /private/var/containers/Bundle/Application with _TrollStore. */
-	NSString *bundleRoot = @"/private/var/containers/Bundle/Application";
+	NSString *bundleRoot = TS_INSTALL_BUNDLE_ROOT;
 	for (NSString *uuid in [fm contentsOfDirectoryAtPath:bundleRoot error:nil]) {
 		NSString *containerDir = [bundleRoot stringByAppendingPathComponent:uuid];
 		for (NSString *item in [fm contentsOfDirectoryAtPath:containerDir error:nil]) {
@@ -342,15 +495,16 @@ int ensureTrollStoreInstalled(void)
 		}
 	}
 
-	NSString *srcApp = @"/annibale/Applications/TrollStore.app";
+	NSString *srcApp = TS_INSTALL_SRC_APP;
 	if (![fm fileExistsAtPath:srcApp]) {
+		tsReleaseInstallLock(lockFd);
 		return 0;
 	}
 
 	NSString *srcBin = [srcApp stringByAppendingPathComponent:@"TrollStore"];
 	NSString *srcHelper = [srcApp stringByAppendingPathComponent:@"trollstorehelper"];
 	if (![fm fileExistsAtPath:srcHelper]) {
-		srcHelper = @"/annibale/bin/trollstorehelper";
+		srcHelper = TS_INSTALL_FALLBACK_HELPER;
 	}
 	NSString *wantDigest = sha256HexOfFiles(@[srcBin, srcHelper, [srcApp stringByAppendingPathComponent:@"Info.plist"]]);
 
@@ -360,46 +514,60 @@ int ensureTrollStoreInstalled(void)
 		NSString *stampPath = [container.url.path stringByAppendingPathComponent:@".annibale-source-sha256"];
 		NSString *haveDigest = [NSString stringWithContentsOfFile:stampPath encoding:NSUTF8StringEncoding error:nil];
 		haveDigest = [haveDigest stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-		if ([fm fileExistsAtPath:dstApp] && [haveDigest isEqualToString:wantDigest]) {
-			LSApplicationProxy *proxy = [LSApplicationProxy applicationProxyForIdentifier:APP_ID];
-			if (!proxy.bundleURL) {
-				registerPath(dstApp, NO, YES);
+		if ([haveDigest isEqualToString:wantDigest] && tsAppBundleExecutableHealthy(fm, dstApp)) {
+			if (tsRegistrationMatchesPath(APP_ID, dstApp)) {
+				tsReleaseInstallLock(lockFd);
+				return 0;
 			}
-			return 0;
+			if (tsRegisterWithRetry(dstApp)) {
+				tsReleaseInstallLock(lockFd);
+				return 0;
+			}
+			[fm removeItemAtPath:stampPath error:nil];
+			tsReleaseInstallLock(lockFd);
+			return 181;
 		}
 	}
 
 	NSError *mcmErr = nil;
-	container = [MCMAppContainer containerWithIdentifier:APP_ID createIfNecessary:YES existed:nil error:&mcmErr];
+	for (int attempt = 0; attempt < TS_INSTALL_MAX_RETRIES; attempt++) {
+		mcmErr = nil;
+		container = [MCMAppContainer containerWithIdentifier:APP_ID createIfNecessary:YES existed:nil error:&mcmErr];
+		if (container.url.path.length > 0) {
+			break;
+		}
+		if (attempt + 1 < TS_INSTALL_MAX_RETRIES) {
+			usleep(TS_INSTALL_RETRY_US);
+		}
+	}
 	if (!container.url.path.length) {
 		NSLog(@"[ensureTrollStoreInstalled] failed to create MCMAppContainer: %@", mcmErr);
+		tsReleaseInstallLock(lockFd);
 		return 170;
 	}
 
-	NSString *dstApp = [container.url.path stringByAppendingPathComponent:@"TrollStore.app"];
-	[fm removeItemAtPath:dstApp error:nil];
-	NSError *copyErr = nil;
-	if (![fm copyItemAtPath:srcApp toPath:dstApp error:&copyErr]) {
-		NSLog(@"[ensureTrollStoreInstalled] failed to copy %@ -> %@: %@", srcApp, dstApp, copyErr);
+	NSString *containerDir = container.url.path;
+	NSString *dstApp = [containerDir stringByAppendingPathComponent:@"TrollStore.app"];
+	NSString *stampPath = [containerDir stringByAppendingPathComponent:@".annibale-source-sha256"];
+	/* Clear digest stamp before staging/registration so any failure forces repair on next boot. */
+	[fm removeItemAtPath:stampPath error:nil];
+
+	if (!tsAtomicStageAppBundle(fm, srcApp, TS_INSTALL_FALLBACK_HELPER, containerDir, dstApp)) {
+		tsReleaseInstallLock(lockFd);
 		return 178;
 	}
 
-	NSString *dstHelper = [dstApp stringByAppendingPathComponent:@"trollstorehelper"];
-	if (![fm fileExistsAtPath:dstHelper] && [fm fileExistsAtPath:@"/annibale/bin/trollstorehelper"]) {
-		[fm copyItemAtPath:@"/annibale/bin/trollstorehelper" toPath:dstHelper error:nil];
+	[[NSData data] writeToFile:[containerDir stringByAppendingPathComponent:TS_ACTIVE_MARKER] atomically:YES];
+
+	if (!tsRegisterWithRetry(dstApp)) {
+		ret = 181;
+	} else {
+		[wantDigest writeToFile:stampPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+		ret = 0;
 	}
 
-	fixPermissionsOfAppBundle(dstApp);
-	[[NSData data] writeToFile:[container.url.path stringByAppendingPathComponent:TS_ACTIVE_MARKER] atomically:YES];
-	[wantDigest writeToFile:[container.url.path stringByAppendingPathComponent:@".annibale-source-sha256"]
-	             atomically:YES
-	               encoding:NSUTF8StringEncoding
-	                  error:nil];
-
-	if (!registerPath(dstApp, NO, YES)) {
-		return 181;
-	}
-	return 0;
+	tsReleaseInstallLock(lockFd);
+	return ret;
 }
 
 void listInstalledApps(void)

@@ -21,14 +21,20 @@ extern int posix_spawnattr_set_persona_gid_np(const posix_spawnattr_t* __restric
 
 void chineseWifiFixup(void)
 {
-	_CTServerConnectionSetCellularUsagePolicy(
-		_CTServerConnectionCreate(kCFAllocatorDefault, NULL, NULL),
-		NSBundle.mainBundle.bundleIdentifier,
-		@{
-			@"kCTCellularDataUsagePolicy" : @"kCTCellularDataUsagePolicyAlwaysAllow",
-			@"kCTWiFiDataUsagePolicy" : @"kCTCellularDataUsagePolicyAlwaysAllow"
-		}
-	);
+	void *conn = _CTServerConnectionCreate(kCFAllocatorDefault, NULL, NULL);
+	if (!conn) return;
+	NSString *bundleId = NSBundle.mainBundle.bundleIdentifier;
+	if (bundleId.length > 0) {
+		_CTServerConnectionSetCellularUsagePolicy(
+			conn,
+			bundleId,
+			@{
+				@"kCTCellularDataUsagePolicy" : @"kCTCellularDataUsagePolicyAlwaysAllow",
+				@"kCTWiFiDataUsagePolicy" : @"kCTCellularDataUsagePolicyAlwaysAllow"
+			}
+		);
+	}
+	CFRelease(conn);
 }
 
 NSString *getExecutablePath(void)
