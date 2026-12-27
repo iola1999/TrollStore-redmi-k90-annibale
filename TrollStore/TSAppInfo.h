@@ -23,6 +23,9 @@
 	NSDictionary* _cachedEntitlementsByBinarySubpaths;
 	UIImage* _cachedPreviewIcon;
 	int64_t _cachedSize;
+	BOOL _archiveIndexed;
+	NSArray<NSString*>* _cachedArchiveEntryPaths;
+	NSDictionary<NSString*, NSData*>* _cachedArchiveIconData;
 }
 
 #if HACKIOS_IPA_OPEN_TIMING

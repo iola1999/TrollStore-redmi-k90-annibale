@@ -8,6 +8,8 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 
 @implementation TSAppInfo
 
+#import "TSAppInfoArchive.inc"
+
 - (instancetype)initWithIPAPath:(NSString*)ipaPath
 {
 	self = [super init];
@@ -85,18 +87,7 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 	{
 		if(_isArchive)
 		{
-			[self enumerateArchive:^(struct archive_entry *entry, BOOL *stop)
-			{
-				NSString* currentSubpath = [NSString stringWithUTF8String:archive_entry_pathname(entry)];
-				if(currentSubpath.pathComponents.count == 3)
-				{
-					if([currentSubpath.pathComponents[0] isEqualToString:@"Payload"] && [currentSubpath.pathComponents[1].pathExtension isEqualToString:@"app"])
-					{
-						self->_cachedAppBundleName = currentSubpath.pathComponents[1];
-						*stop = YES;
-					}
-				}
-			}];
+			[self tsEnsureArchiveIndex];
 
 			if(!_cachedAppBundleName)
 			{
@@ -113,48 +104,7 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 {
 	if(_isArchive && _cachedAppBundleName)
 	{
-		NSString* mainInfoPlistPath = [NSString stringWithFormat:@"Payload/%@/Info.plist", _cachedAppBundleName];
-		struct archive_entry* infoDictEntry = [self archiveEntryForSubpath:mainInfoPlistPath];
-		if(infoDictEntry)
-		{
-			size_t size = archive_entry_size(infoDictEntry);
-			void* buf = malloc(size);
-			size_t read = archive_read_data(_archive, buf, size);
-			
-			if(read == size)
-			{
-				NSData* infoPlistData = [NSData dataWithBytes:buf length:size];
-				_cachedInfoDictionary = [NSPropertyListSerialization propertyListWithData:infoPlistData options:NSPropertyListImmutable format:nil error:nil];
-			}
-			free(buf);
-		}
-		
-		__block NSMutableDictionary* pluginInfoDictionaries = [NSMutableDictionary new];
-		
-		[self enumerateArchive:^(struct archive_entry *entry, BOOL *stop) {
-			NSString* currentSubpath = [NSString stringWithUTF8String:archive_entry_pathname(entry)];
-			if([currentSubpath isEqualToString:mainInfoPlistPath]) return;
-			
-			if([currentSubpath.lastPathComponent isEqualToString:@"Info.plist"] && currentSubpath.pathComponents.count == 5)
-			{
-				if([currentSubpath.pathComponents[2] isEqualToString:@"PlugIns"])
-				{
-					size_t size = archive_entry_size(entry);
-					void* buf = malloc(size);
-					size_t read = archive_read_data(self->_archive, buf, size);
-					
-					if(read == size)
-					{
-						NSData* infoPlistData = [NSData dataWithBytes:buf length:size];
-						NSDictionary* pluginPlist = [NSPropertyListSerialization propertyListWithData:infoPlistData options:NSPropertyListImmutable format:nil error:nil];
-						pluginInfoDictionaries[currentSubpath.stringByDeletingLastPathComponent] = pluginPlist;
-					}
-					free(buf);
-				}
-			}
-		}];
-		
-		_cachedInfoDictionariesByPluginSubpaths = pluginInfoDictionaries.copy;
+		[self tsEnsureArchiveIndex];
 	}
 	else
 	{
@@ -214,46 +164,12 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 
 		if(_isArchive)
 		{
-			if(_cachedInfoDictionary)
+			[self tsEnsureArchiveIndex];
+			NSError* entErr = [self tsLoadArchiveEntitlementsInto:entitlementsByBinarySubpaths];
+			if(entErr)
 			{
-				NSString* bundleExecutable = _cachedInfoDictionary[@"CFBundleExecutable"];
-				NSString* bundleExecutableSubpath = [NSString stringWithFormat:@"Payload/%@/%@", _cachedAppBundleName, bundleExecutable];
-				struct archive_entry* mainBinaryEntry = [self archiveEntryForSubpath:bundleExecutableSubpath];
-				if(!mainBinaryEntry)
-				{
-					NSString* errorDescription = @"Unable to locate main binary inside app bundle.";
-					return [NSError errorWithDomain:TrollStoreErrorDomain code:303 userInfo:@{NSLocalizedDescriptionKey : errorDescription}];
-				}
-				
-				size_t size = archive_entry_size(mainBinaryEntry);
-				void* buf = malloc(size);
-				size_t read = archive_read_data(_archive, buf, size);
-				
-				if(read == size)
-				{
-					NSData* binaryData = [NSData dataWithBytes:buf length:size];
-					entitlementsByBinarySubpaths[bundleExecutableSubpath] = dumpEntitlementsFromBinaryData(binaryData);
-				}
-				free(buf);
+				return entErr;
 			}
-			
-			[_cachedInfoDictionariesByPluginSubpaths enumerateKeysAndObjectsUsingBlock:^(NSString* pluginSubpath, NSDictionary* infoDictionary, BOOL * _Nonnull stop) {
-				NSString* pluginExecutable = infoDictionary[@"CFBundleExecutable"];
-				NSString* pluginExecutableSubpath = [NSString stringWithFormat:@"%@/%@", pluginSubpath, pluginExecutable];
-				struct archive_entry* pluginBinaryEntry = [self archiveEntryForSubpath:pluginExecutableSubpath];
-				if(!pluginBinaryEntry) return;
-				
-				size_t size = archive_entry_size(pluginBinaryEntry);
-				void* buf = malloc(size);
-				size_t read = archive_read_data(_archive, buf, size);
-				
-				if(read == size)
-				{
-					NSData* binaryData = [NSData dataWithBytes:buf length:size];
-					entitlementsByBinarySubpaths[pluginExecutableSubpath] = dumpEntitlementsFromBinaryData(binaryData);
-				}
-				free(buf);
-			}];
 		}
 		else
 		{
@@ -287,18 +203,13 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 
 - (NSError*)loadSize
 {
-	_cachedSize = 0;
-
 	if(_isArchive)
 	{
-		[self enumerateArchive:^(struct archive_entry* entry, BOOL* stop)
-		{
-			int64_t size = archive_entry_size(entry);
-			_cachedSize += size;
-		}];
+		[self tsEnsureArchiveIndex];
 	}
 	else
 	{
+		_cachedSize = 0;
 		NSDirectoryEnumerator* enumerator = [[NSFileManager defaultManager] enumeratorAtURL:[NSURL fileURLWithPath:_path]
 					     includingPropertiesForKeys:@[NSURLIsRegularFileKey,NSURLFileAllocatedSizeKey,NSURLTotalFileAllocatedSizeKey]
 					     options:0
@@ -491,36 +402,7 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 
 	if(_cachedInfoDictionary)
 	{
-		NSString* iconName = nil;
-		NSDictionary* cfBundleIcons = _cachedInfoDictionary[@"CFBundleIcons"];
-		if(!cfBundleIcons)
-		{
-			cfBundleIcons = _cachedInfoDictionary[@"CFBundleIcons~ipad"];
-		}
-		if(cfBundleIcons && [cfBundleIcons isKindOfClass:NSDictionary.class])
-		{
-			NSDictionary* cfBundlePrimaryIcon = cfBundleIcons[@"CFBundlePrimaryIcon"];
-			
-			if(cfBundlePrimaryIcon && [cfBundlePrimaryIcon isKindOfClass:NSDictionary.class])
-			{
-				NSString* potentialIconName = cfBundlePrimaryIcon[@"CFBundleIconName"];
-				if(potentialIconName && [potentialIconName isKindOfClass:NSString.class])
-				{
-					iconName = potentialIconName;
-				}
-				else
-				{
-					NSArray* cfBundleIconFiles = cfBundlePrimaryIcon[@"CFBundleIconFiles"];
-					if(cfBundleIconFiles && [cfBundleIconFiles isKindOfClass:NSArray.class])
-					{
-						NSString* oneIconFile = cfBundleIconFiles.firstObject;
-						NSString* otherIconFile = cfBundleIconFiles.lastObject;
-						iconName = [oneIconFile commonPrefixWithString:otherIconFile options:NSLiteralSearch];
-					}
-				}
-			}
-		}
-
+		NSString* iconName = tsPrimaryIconNameFromInfoDictionary(_cachedInfoDictionary);
 		if(!iconName) return;
 
 		void (^wrapperBlock)(NSString* iconPath, BOOL* stop) = ^(NSString* iconPath, BOOL* stop)
@@ -557,15 +439,17 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 
 		if(_isArchive)
 		{
+			[self tsEnsureArchiveIndex];
 			NSString* iconPrefix = [NSString stringWithFormat:@"Payload/%@/%@", _cachedAppBundleName, iconName];
-			[self enumerateArchive:^(struct archive_entry* entry, BOOL* stop)
+			for(NSString* currentSubpath in _cachedArchiveEntryPaths)
 			{
-				NSString* currentSubpath = [NSString stringWithUTF8String:archive_entry_pathname(entry)];
 				if([currentSubpath hasPrefix:iconPrefix])
 				{
-					wrapperBlock(currentSubpath, stop);
+					BOOL stop = NO;
+					wrapperBlock(currentSubpath, &stop);
+					if(stop) break;
 				}
-			}];
+			}
 		}
 		else
 		{
@@ -654,23 +538,7 @@ extern UIImage* imageWithSize(UIImage* image, CGSize size);
 
 	if(_isArchive)
 	{
-		__block NSData* iconData;
-
-		struct archive_entry* iconEntry = [self archiveEntryForSubpath:foundIconPath];
-		if(iconEntry)
-		{
-			size_t size = archive_entry_size(iconEntry);
-			void* buf = malloc(size);
-			size_t read = archive_read_data(_archive, buf, size);
-			
-			if(read == size)
-			{
-				iconData = [NSData dataWithBytes:buf length:size];
-			}
-
-			free(buf);
-		}
-
+		NSData* iconData = [self tsArchiveDataForSubpath:foundIconPath];
 		if(iconData)
 		{
 			return imageWithSize([UIImage imageWithData:iconData], size);
