@@ -151,7 +151,14 @@ int uninstallApp(NSString *appPath, NSString *appId, BOOL useCustomMethod)
 			return 1;
 		}
 		BOOL wasInstalled = appProxy.installed;
-		BOOL unregistered = registerPath(resolvedAppPath, YES, YES);
+		NSString *registeredPath = appProxy.bundleURL.path;
+		BOOL unregistered = NO;
+		if (registeredPath.length > 0 && ![registeredPath isEqualToString:resolvedAppPath]) {
+			unregistered = registerPath(registeredPath, YES, YES);
+		}
+		if (!unregistered) {
+			unregistered = registerPath(resolvedAppPath, YES, YES);
+		}
 		if (!unregistered && (wasInstalled || [LSApplicationProxy applicationProxyForIdentifier:appId].installed)) {
 			NSLog(@"[uninstallApp] failed to unregister %@", resolvedAppPath);
 			return 1;
@@ -200,7 +207,7 @@ int uninstallAppByPath(NSString *appPath, BOOL useCustomMethod)
 	if (!appPath) return 1;
 
 	NSString *standardizedAppPath = appPath.stringByStandardizingPath;
-	if (![standardizedAppPath hasPrefix:@"/var/containers/Bundle/Application/"] && standardizedAppPath.pathComponents.count == 5) {
+	if (!tsIsContainerAppBundlePath(standardizedAppPath) && standardizedAppPath.pathComponents.count == 5) {
 		return 1;
 	}
 

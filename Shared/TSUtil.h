@@ -41,6 +41,9 @@ extern NSString* trollStorePath(void);
 extern NSString* trollStoreAppPath(void);
 
 extern BOOL isRemovableSystemApp(NSString* appId);
+extern BOOL tsIsContainerPath(NSString* path);
+extern BOOL tsIsContainerAppBundlePath(NSString* path);
+extern BOOL tsIsManagedJBAppPath(NSString* path);
 
 #import <UIKit/UIAlertController.h>
 

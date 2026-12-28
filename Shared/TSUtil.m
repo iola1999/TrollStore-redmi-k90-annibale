@@ -438,6 +438,25 @@ BOOL isRemovableSystemApp(NSString* appId)
 	return [[NSFileManager defaultManager] fileExistsAtPath:[@"/System/Library/AppSignatures" stringByAppendingPathComponent:appId]];
 }
 
+BOOL tsIsContainerPath(NSString* path)
+{
+	return [path hasPrefix:@"/private/var/containers/"] || [path hasPrefix:@"/var/containers/"];
+}
+
+BOOL tsIsContainerAppBundlePath(NSString* path)
+{
+	return [path hasPrefix:@"/private/var/containers/Bundle/Application/"] ||
+	       [path hasPrefix:@"/var/containers/Bundle/Application/"];
+}
+
+BOOL tsIsManagedJBAppPath(NSString* path)
+{
+	return [path hasPrefix:@"/private/var/annibale-jb/"] ||
+	       [path hasPrefix:@"/var/annibale-jb/"] ||
+	       [path hasPrefix:@"/private/var/jb/"] ||
+	       [path hasPrefix:@"/var/jb/"];
+}
+
 LSApplicationProxy* findPersistenceHelperApp(PERSISTENCE_HELPER_TYPE allowedTypes)
 {
 	__block LSApplicationProxy* outProxy;
@@ -446,7 +465,7 @@ LSApplicationProxy* findPersistenceHelperApp(PERSISTENCE_HELPER_TYPE allowedType
 	{
 		if(appProxy.installed && !appProxy.restricted)
 		{
-			if([appProxy.bundleURL.path hasPrefix:@"/private/var/containers"])
+			if(tsIsContainerPath(appProxy.bundleURL.path))
 			{
 				NSURL* trollStorePersistenceMarkURL = [appProxy.bundleURL URLByAppendingPathComponent:@".TrollStorePersistenceHelper"];
 				if([trollStorePersistenceMarkURL checkResourceIsReachableAndReturnError:nil])

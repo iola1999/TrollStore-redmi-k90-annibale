@@ -59,7 +59,7 @@ NSSet<NSString*>* systemURLSchemes(void)
 	LSApplicationProxy* proxy;
 	while(proxy = [enumerator nextObject])
 	{
-		if(isRemovableSystemApp(proxy.bundleIdentifier) || ![proxy.bundleURL.path hasPrefix:@"/private/var/containers"])
+		if(isRemovableSystemApp(proxy.bundleIdentifier) || (!tsIsContainerPath(proxy.bundleURL.path) && !tsIsManagedJBAppPath(proxy.bundleURL.path)))
 		{
 			for(NSString* claimedURLScheme in proxy.claimedURLSchemes)
 			{
@@ -84,7 +84,7 @@ NSSet<NSString*>* immutableAppBundleIdentifiers(void)
 	{
 		if(appProxy.installed)
 		{
-			if(![appProxy.bundleURL.path hasPrefix:@"/private/var/containers"])
+			if(!tsIsContainerPath(appProxy.bundleURL.path) && !tsIsManagedJBAppPath(appProxy.bundleURL.path))
 			{
 				[systemAppIdentifiers addObject:appProxy.bundleIdentifier.lowercaseString];
 			}
@@ -105,7 +105,7 @@ NSString* appPathForAppId(NSString* appId)
 		}
 	}
 	LSApplicationProxy *proxy = [LSApplicationProxy applicationProxyForIdentifier:appId];
-	if (proxy.bundleURL.path.length > 0 && [proxy.bundleURL.path hasPrefix:@"/private/var/containers/Bundle/Application/"]) {
+	if (tsIsContainerAppBundlePath(proxy.bundleURL.path)) {
 		return proxy.bundleURL.path;
 	}
 	return nil;

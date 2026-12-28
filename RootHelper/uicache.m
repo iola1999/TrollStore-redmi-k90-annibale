@@ -104,7 +104,12 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
 	NSDictionary *appInfoPlist = [NSDictionary dictionaryWithContentsOfFile:[path stringByAppendingPathComponent:@"Info.plist"]];
 	NSString *appBundleID = [appInfoPlist objectForKey:@"CFBundleIdentifier"];
 
-	if([immutableAppBundleIdentifiers() containsObject:appBundleID.lowercaseString]) return false;
+	if([immutableAppBundleIdentifiers() containsObject:appBundleID.lowercaseString]) {
+		LSApplicationProxy *existing = [LSApplicationProxy applicationProxyForIdentifier:appBundleID];
+		NSLog(@"Error: refusing to %s immutable app %@ (registered=%@, target=%@)",
+		      unregister ? "unregister" : "register", appBundleID, existing.bundleURL.path, path);
+		return false;
+	}
 
 	if (appBundleID && !unregister) {
 		NSString *appExecutablePath = [path stringByAppendingPathComponent:appInfoPlist[@"CFBundleExecutable"]];
@@ -121,7 +126,7 @@ bool registerPath(NSString *path, BOOL unregister, BOOL forceSystem) {
 		}
 
 		BOOL isRemovableSystemApp = [[NSFileManager defaultManager] fileExistsAtPath:[@"/System/Library/AppSignatures" stringByAppendingPathComponent:appBundleID]];
-		BOOL registerAsUser = [path hasPrefix:@"/var/containers"] && !isRemovableSystemApp && !forceSystem;
+		BOOL registerAsUser = tsIsContainerPath(path) && !isRemovableSystemApp && !forceSystem;
 
 		NSMutableDictionary *dictToRegister = [NSMutableDictionary dictionary];
 
